@@ -155,7 +155,7 @@ jobs:
           PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
           WIN='{"os":"windows-latest","label":"Windows (PC)","script":"build:win"}'
-          ARM='{"os":"macos-14","label":"macOS (Apple Silicon)","script":"build:mac:arm64","arch":"arm64"}'
+          ARM='{"os":"macos-15","label":"macOS (Apple Silicon)","script":"build:mac:arm64","arch":"arm64"}'
           INT='{"os":"macos-15-intel","label":"macOS (Intel)","script":"build:mac:x64","arch":"x64"}'
           case "$PLATFORMS" in
             windows) INC="[$WIN]" ;;

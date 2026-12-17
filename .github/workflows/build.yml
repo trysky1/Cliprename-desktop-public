@@ -139,7 +139,7 @@ jobs:
             script: build:win
           # macOS is built on its native runner so the bundled ffmpeg binary
           # (ffmpeg-static installs ONE arch per machine) always matches.
-          - os: macos-14 # Apple Silicon (M1/M2/M3/M4)
+          - os: macos-15 # Apple Silicon (M1 or newer); GitHub retired macos-14 in December 2026
             label: macOS (Apple Silicon)
             script: build:mac
           - os: macos-15-intel # Intel Macs (pre-2021)
