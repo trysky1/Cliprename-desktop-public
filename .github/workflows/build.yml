@@ -30,9 +30,10 @@ on:
         type: boolean
         default: false
 
-# Needed to create releases and upload assets to them.
+# Least-privilege default; jobs that create, edit, or upload release assets
+# request contents: write explicitly.
 permissions:
-  contents: write
+  contents: read
 
 # Build and promotion share one lock so asset replacement cannot overlap
 # publication of the same draft.
@@ -49,6 +50,7 @@ jobs:
     steps:
       - name: Require an immutable candidate and a safe release tag
         run: |
+          set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::source_sha must be a full commit SHA'; exit 1; }
           [[ -z "$TAG" || "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Use a stable vX.Y.Z tag'; exit 1; }
   # Publishing: create the (empty) release page first; each build job then
@@ -60,12 +62,16 @@ jobs:
     needs: [validate-inputs]
     if: inputs.release_tag != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.release_tag }}
+      PRERELEASE: ${{ inputs.prerelease }}
     steps:
       - name: Create the release (installers attach as each build finishes)
         run: |
+          set -euo pipefail
           cat > notes.md <<'MD'
           AI file sorting and renaming for video editors — the desktop companion to [cliprename.com](https://cliprename.com).
 
@@ -105,13 +111,13 @@ jobs:
           # what makes it safe to test on real machines before anyone else gets
           # it. Passed on BOTH paths so re-running an existing tag as a test
           # build actually marks it as one.
-          PRE=""
-          if [ "${{ inputs.prerelease }}" = "true" ]; then PRE="--prerelease"; fi
+          PRE_ARGS=()
+          if [ "$PRERELEASE" = "true" ]; then PRE_ARGS=(--prerelease); fi
           # A NEW tag starts as a DRAFT: invisible to /releases/latest, the
           # in-app updater, and the website's download redirector until the
           # publish-release job at the end verifies every installer arrived
           # and flips it live. Without this the release is public for the
-          # ~20 minutes the builds take, with zero-then-some assets — during
+          # ~20 minutes the builds take, with zero-then-some assets. During
           # the v0.1.36 build the website truthfully reported Windows and
           # Intel downloads as unavailable, because at that moment they were.
           # Reuse only an unpublished draft. Published assets are immutable;
@@ -119,9 +125,9 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             DRAFT=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')
             [ "$DRAFT" = true ] || { echo '::error::A published release is immutable; use a new patch version'; exit 1; }
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" $PRE --notes-file notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"} --notes-file notes.md
           else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft $PRE \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft ${PRE_ARGS[@]+"${PRE_ARGS[@]}"} \
               --target "$GITHUB_SHA" --title "ClipRename $TAG" --notes-file notes.md
           fi
 
@@ -146,6 +152,8 @@ jobs:
             label: macOS (Intel)
             script: build:mac
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     steps:
       - name: Check the private-source token exists
         shell: bash
@@ -159,7 +167,7 @@ jobs:
 
       # The application source lives in the private repo; it exists only on
       # this ephemeral runner and is destroyed when the job ends.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: trysky1/cliprename-desktop
           ref: ${{ inputs.source_sha }}
@@ -172,13 +180,14 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           [ "$(git rev-parse HEAD)" = "$SOURCE_SHA" ] || exit 1
           if [ -n "$TAG" ]; then
             VERSION=$(node -p "require('./package.json').version")
             [ "v$VERSION" = "$TAG" ] || { echo '::error::Tag must match the tested package version'; exit 1; }
           fi
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
 
@@ -208,13 +217,15 @@ jobs:
           AP_PW: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           AP_TEAM: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ "$RUNNER_OS" = "macOS" ] && [ -n "$MAC_CERT" ]; then
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "macOS" ] && [ -n "${MAC_CERT:-}" ]; then
+            DELIM="EOF_$(openssl rand -hex 16)"
             {
-              echo "CSC_LINK=$MAC_CERT"
-              echo "CSC_KEY_PASSWORD=$MAC_CERT_PW"
-              echo "APPLE_ID=$AP_ID"
-              echo "APPLE_APP_SPECIFIC_PASSWORD=$AP_PW"
-              echo "APPLE_TEAM_ID=$AP_TEAM"
+              printf 'CSC_LINK=%s\n' "$(printf '%s' "$MAC_CERT" | tr -d '\r\n')"
+              printf 'CSC_KEY_PASSWORD<<%s\n%s\n%s\n' "$DELIM" "${MAC_CERT_PW:-}" "$DELIM"
+              printf 'APPLE_ID<<%s\n%s\n%s\n' "$DELIM" "${AP_ID:-}" "$DELIM"
+              printf 'APPLE_APP_SPECIFIC_PASSWORD<<%s\n%s\n%s\n' "$DELIM" "${AP_PW:-}" "$DELIM"
+              printf 'APPLE_TEAM_ID<<%s\n%s\n%s\n' "$DELIM" "${AP_TEAM:-}" "$DELIM"
               echo "CSC_IDENTITY_AUTO_DISCOVERY=true"
             } >> "$GITHUB_ENV"
             echo "Apple signing + notarization ENABLED."
@@ -222,7 +233,7 @@ jobs:
             # No cert: electron-builder ad-hoc signs the macOS app so it
             # launches after Gatekeeper is cleared (see the bundled fixer).
             echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
-            echo "No signing secrets — building unsigned."
+            echo "No signing secrets; building unsigned."
           fi
 
       - name: Build app + installer
@@ -283,18 +294,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
           # Each macOS job also publishes its feed under an arch-specific name.
           # Both jobs write a file CALLED latest-mac.yml that lists only their
           # own architecture, and --clobber below means whichever job finishes
-          # last used to win — leaving one architecture's updater pointed at
+          # last used to win, leaving one architecture's updater pointed at
           # the other's build. The merge-mac-feed job combines the two arch
           # files into the real latest-mac.yml after both builds are done.
           if [ "$RUNNER_OS" = "macOS" ] && [ -f release/latest-mac.yml ]; then
-            arch=x64; [ "$(uname -m)" = "arm64" ] && arch=arm64
+            arch=x64
+            if [ "$(uname -m)" = "arm64" ]; then
+              arch=arm64
+            fi
             cp release/latest-mac.yml "release/latest-mac-$arch.yml"
           fi
-          # latest*.yml only — release/*.yml would also grab builder-debug.yml.
+          # latest*.yml only: release/*.yml would also grab builder-debug.yml.
           # .zip is the macOS in-app updater's payload (dmg is for manual installs).
           files=(release/*.exe release/*.dmg release/*.zip release/latest*.yml release/*.blockmap)
           echo "Uploading: ${files[*]}"
@@ -312,12 +327,15 @@ jobs:
     needs: [build]
     if: inputs.release_tag != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.release_tag }}
     steps:
       - name: Combine arm64 + x64 into one latest-mac.yml
         run: |
+          set -euo pipefail
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern 'latest-mac-arm64.yml' --pattern 'latest-mac-x64.yml'
           python3 -m pip install --quiet pyyaml 2>/dev/null || true
@@ -355,12 +373,16 @@ jobs:
     needs: [build, merge-mac-feed]
     if: inputs.release_tag != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.release_tag }}
+      PUBLISH: ${{ inputs.publish }}
     steps:
       - name: Verify every installer arrived, then go live
         run: |
+          set -euo pipefail
           VER="${TAG#v}"
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
           echo "Assets on $TAG:"
@@ -382,7 +404,7 @@ jobs:
             fi
           done
           [ "$missing" = 0 ] || exit 1
-          if [ "${{ inputs.publish }}" = true ]; then
+          if [ "$PUBLISH" = "true" ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
             echo "Release $TAG is live with a complete asset set."
           else

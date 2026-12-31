@@ -22,7 +22,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
 
@@ -34,6 +34,8 @@ jobs:
 
       - name: Battery
         shell: bash
+        env:
+          MATRIX_OS: ${{ matrix.os }}
         run: |
           FF=$(node -p "require('ffmpeg-static')")
           "$FF" -version | head -1
@@ -43,7 +45,7 @@ jobs:
           R=$(run -i probe.ts -f null -)
           T=$(run -ss 1 -i probe.ts -t 1 -c:v libx264 -preset veryfast -crf 20 -c:a aac out.mp4)
           C=$(run -ss 1 -i probe.ts -t 1 -c copy out.ts)
-          echo "RESULT os=${{ matrix.os }} write=$W read=$R trim=$T copy=$C"
+          echo "RESULT os=$MATRIX_OS write=$W read=$R trim=$T copy=$C"
           # The write is expected to succeed everywhere; the three reads are
           # the question. Fail the job loudly if any of them dies so the
           # conclusion is readable from the run status alone.

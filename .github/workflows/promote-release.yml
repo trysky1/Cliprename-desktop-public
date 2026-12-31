@@ -20,7 +20,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: cliprename-public-release
@@ -30,6 +30,8 @@ jobs:
   promote:
     name: Promote ${{ inputs.tag }} to stable
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}

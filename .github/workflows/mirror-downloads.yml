@@ -67,19 +67,14 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-      R2_BUCKET: ${{ secrets.R2_BUCKET }}
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      # R2 always answers with the checksum trailer the newer AWS CLI default
-      # rejects. Without these two the upload fails on a header, which reads as
-      # a credentials problem and is not one.
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
     steps:
       - name: Check whether the download host is configured
         id: cfg
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
@@ -108,31 +103,36 @@ jobs:
             echo "::error::No stable release to mirror."
             exit 1
           fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Latest release tag must match vX.Y.Z (got: $TAG)."; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "Mirroring $TAG"
 
       - name: Download the release files
         if: steps.cfg.outputs.configured == 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p dist
           # Installers, the updater feed, and the blockmaps the updater uses for
-          # differential downloads. Source archives are excluded — they are the
+          # differential downloads. Source archives are excluded because they are the
           # storefront repo's own contents, not part of the app.
-          gh release download "${{ steps.rel.outputs.tag }}" --repo "$REPO" --dir dist \
+          gh release download "$TAG" --repo "$REPO" --dir dist \
             --pattern '*.exe' --pattern '*.dmg' --pattern '*.zip' \
             --pattern '*.yml' --pattern '*.blockmap'
           ls -la dist
 
       - name: Add version-less aliases
         if: steps.cfg.outputs.configured == 'true'
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
         run: |
           set -euo pipefail
-          V="${{ steps.rel.outputs.version }}"
+          V="$VERSION"
           # Stable names the website can link to directly. Without these the
           # download page would have to ask the GitHub API what the current
-          # version is just to build a URL — which keeps a GitHub dependency on
+          # version is just to build a URL, which keeps a GitHub dependency on
           # the page and breaks the moment the repo goes private.
           cp "dist/ClipRename-${V}-setup.exe"  "dist/ClipRename-latest-setup.exe"
           cp "dist/ClipRename-${V}-arm64.dmg"  "dist/ClipRename-latest-arm64.dmg"
@@ -145,6 +145,17 @@ jobs:
 
       - name: Publish to the bucket
         if: steps.cfg.outputs.configured == 'true'
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 always answers with the checksum trailer the newer AWS CLI default
+          # rejects. Without these two the upload fails on a header, which reads as
+          # a credentials problem and is not one.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
           set -euo pipefail
           ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
@@ -167,6 +178,8 @@ jobs:
 
       - name: Confirm the files are actually reachable
         if: steps.cfg.outputs.configured == 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
           set -euo pipefail
           FAILED=0
@@ -181,12 +194,12 @@ jobs:
             if [ "$CODE" != "200" ]; then FAILED=1; fi
           done
           if [ "$FAILED" != "0" ]; then
-            echo "::error::Files uploaded but are not reachable on dl.cliprename.com — the likely cause is the custom domain not being connected to the bucket (R2 → bucket → Settings → Public access)."
+            echo "::error::Files uploaded but are not reachable on dl.cliprename.com. The likely cause is the custom domain not being connected to the bucket (R2 -> bucket -> Settings -> Public access)."
             exit 1
           fi
           {
             echo "### Downloads published"
             echo ""
-            echo "\`${{ steps.rel.outputs.tag }}\` is live on \`dl.cliprename.com\`, and the"
+            echo "\`$TAG\` is live on \`dl.cliprename.com\`, and the"
             echo "previous version's files have been removed from the bucket."
           } >> "$GITHUB_STEP_SUMMARY"
