@@ -1,0 +1,104 @@
+name: Microsoft Store package
+
+# Builds the Microsoft Store edition of ClipRename from the PRIVATE source repo
+# on this repo's free Windows runners, installs it on that runner, starts it,
+# checks it and removes it (scripts/qa-store-package.ps1 in the private repo).
+#
+# Nothing here is public, and nothing is sent to Microsoft. The finished
+# package goes to a DRAFT release here, which only people who can push to this
+# repo see. The owner uploads it by hand in Partner Center. As long as the
+# Store identity is not filled in (build/store-identity.json in the private
+# repo) this is a trial run: it builds and checks, and keeps nothing.
+#
+# As in dev-build.yml: no workflow artifacts (any signed-in GitHub user could
+# download them), and nothing from the private repo is printed here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Private-source commit to build (40-character SHA).'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-package
+  cancel-in-progress: false
+
+env:
+  PRIVATE_REPO: trysky1/cliprename-desktop
+
+jobs:
+  store:
+    name: Build, install and check the Store package
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # Write, for the draft release only.
+    permissions:
+      contents: write
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - name: Check the input
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::source_sha must be a full 40-character commit SHA'; exit 1; }
+
+      # The source exists only on this runner and is destroyed with it.
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ env.PRIVATE_REPO }}
+          ref: ${{ env.SOURCE_SHA }}
+          token: ${{ secrets.PRIVATE_CLONE_TOKEN }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check and unit tests
+        shell: bash
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SOURCE_SHA" ] || { echo '::error::Checked-out commit differs from source_sha'; exit 1; }
+          npm run typecheck
+          npm test
+
+      - name: Build the Store package
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          export CR_BUILD_SHA="$SOURCE_SHA"
+          npm run build:store
+
+      - name: Install it on this machine, start it, check it, remove it
+        shell: powershell
+        timeout-minutes: 8
+        run: ./scripts/qa-store-package.ps1
+
+      - name: Keep it in a hidden draft (only once the Store identity is filled in)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$(node -p "require('./build/store-identity.json').identityName")" ]; then
+            echo 'Trial run: built and checked. No Store identity yet, so nothing is kept.' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="store-v$VERSION"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
+            echo "::error::$TAG is already published; this workflow only touches drafts."; exit 1
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$GITHUB_SHA" \
+                 --title "Microsoft Store package $VERSION" \
+                 --notes 'Not for users: the owner uploads this file in Microsoft Partner Center. Never publish this draft.'
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release-store/*.appx
+          echo "Kept in the hidden draft $TAG." >> "$GITHUB_STEP_SUMMARY"
