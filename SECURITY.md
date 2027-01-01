@@ -12,4 +12,8 @@ Please report vulnerabilities **privately** via GitHub's
 ["Report a vulnerability"](https://github.com/trysky1/Cliprename-desktop-public/security/advisories/new)
 form. **Do not open a public issue** for security problems.
 
+If the private advisory form is unavailable, contact us via
+[cliprename.com/support](https://cliprename.com/support) without posting
+exploit details in any public issue or pull request.
+
 We will acknowledge your report within 7 days.

@@ -10,23 +10,32 @@ on:
       tag:
         description: 'Tag of the DRAFT release to delete (e.g. v0.1.38)'
         required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: cliprename-public-release
+  cancel-in-progress: false
 
 jobs:
   delete-draft:
     name: Delete the draft
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag }}
     steps:
       - name: Verify it is a draft, then delete it
         run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo '::error::Invalid draft tag format. Expected vX.Y.Z or vX.Y.Z-dev.N'; exit 1; }
           isDraft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
           if [ "$isDraft" != "true" ]; then
-            echo "::error::Release $TAG is not a draft — refusing to delete a live release."
+            echo "::error::Release $TAG is not a draft. Refusing to delete a live release."
             exit 1
           fi
           gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes

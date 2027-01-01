@@ -77,6 +77,7 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           CLONE: ${{ secrets.PRIVATE_CLONE_TOKEN }}
         run: |
+          set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::source_sha must be a full 40-character commit SHA'; exit 1; }
           if [ -z "$CLONE" ]; then
             echo "::error::Missing PRIVATE_CLONE_TOKEN (the read-only token build.yml uses to fetch the source)."
@@ -99,7 +100,7 @@ jobs:
             echo "Destination: a hidden draft release on this repo (no DEV_RELEASE_TOKEN set)."
           fi
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: ${{ env.PRIVATE_REPO }}
           ref: ${{ inputs.source_sha }}
@@ -115,6 +116,7 @@ jobs:
           RELEASE_TOKEN: ${{ secrets.DEV_RELEASE_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           [ "$(git rev-parse HEAD)" = "$SOURCE_SHA" ] || { echo '::error::Checked-out commit differs from source_sha'; exit 1; }
           BASE=$(node -p "require('./package.json').version")
           # package.json holds the last PUBLIC version; the dev stream belongs
@@ -122,6 +124,7 @@ jobs:
           # prerelease ranks below its own release and would never be offered
           # to someone already on 0.1.43.
           CORE=${BASE%%-*}
+          [[ "$CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::Unexpected package.json version format'; exit 1; }
           IFS=. read -r MA MI PA <<< "$CORE"
           NEXT="$MA.$MI.$((PA + 1))"
           # N = one more than the highest dev.N already used for this version,
@@ -212,28 +215,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ secrets.DEV_RELEASE_TOKEN || github.token }}
-      DEST: ${{ needs.setup.outputs.repo }}
-      TAG: ${{ needs.setup.outputs.tag }}
     steps:
       # The application source exists only on this runner and is destroyed
       # when the job ends.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: ${{ env.PRIVATE_REPO }}
           ref: ${{ inputs.source_sha }}
           token: ${{ secrets.PRIVATE_CLONE_TOKEN }}
           persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
 
       - name: Stamp the version and the commit into the build
         shell: bash
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          npm version "${{ needs.setup.outputs.version }}" --no-git-tag-version --allow-same-version
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$SOURCE_SHA" ] || { echo '::error::Checked-out commit differs from source_sha'; exit 1; }
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
           echo "CR_BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Install dependencies
@@ -296,8 +300,12 @@ jobs:
       - name: Upload installers to the hidden dev release
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.DEV_RELEASE_TOKEN || github.token }}
+          DEST: ${{ needs.setup.outputs.repo }}
+          TAG: ${{ needs.setup.outputs.tag }}
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
           if [ "$RUNNER_OS" = "macOS" ]; then
             mv release/latest-mac.yml "release/latest-mac-$BUILD_ARCH.yml"
@@ -313,24 +321,25 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ secrets.DEV_RELEASE_TOKEN || github.token }}
-      DEST: ${{ needs.setup.outputs.repo }}
-      TAG: ${{ needs.setup.outputs.tag }}
-      VERSION: ${{ needs.setup.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: ${{ env.PRIVATE_REPO }}
           ref: ${{ inputs.source_sha }}
           token: ${{ secrets.PRIVATE_CLONE_TOKEN }}
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Validate and combine both architecture feeds
+        env:
+          GH_TOKEN: ${{ secrets.DEV_RELEASE_TOKEN || github.token }}
+          DEST: ${{ needs.setup.outputs.repo }}
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
         run: |
+          set -euo pipefail
           gh release download "$TAG" --repo "$DEST" \
             --pattern 'latest-mac-arm64.yml' --pattern 'latest-mac-x64.yml'
           node scripts/merge-mac-feeds.cjs latest-mac-arm64.yml latest-mac-x64.yml "$VERSION" latest-mac.yml
@@ -409,7 +418,7 @@ jobs:
           gh api "repos/$DEST/releases?per_page=100" --paginate \
             | jq -s --arg keep "$TAG" --arg mode "$MODE" --argjson n "$KEEP" -r '
                 add // []
-                | [ .[] | select(.tag_name | test("-dev\\.[0-9]+$"))
+                | [ .[] | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-dev\\.[0-9]+$"))
                         | select($mode == "private" or .draft == true) ]
                 | sort_by(.tag_name | capture("-dev\\.(?<n>[0-9]+)$").n | tonumber)
                 | reverse | .[$n:] | .[] | select(.tag_name != $keep) | .tag_name' \
